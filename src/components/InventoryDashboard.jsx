@@ -383,6 +383,9 @@ function InvoiceGenerator({ onGenerated }) {
     const [end, setEnd] = useState(initial.end);
     const [to, setTo] = useState('');
     const [dryRun, setDryRun] = useState(false);
+    // Who issues the invoices: Binobrick (9451-4502 QC inc.) or MLJQ S.E.N.C.
+    const [issuer, setIssuer] = useState('bino');
+    const isMljq = issuer === 'mljq';
     // Manual amounts entered from the report emails (payouts).
     const [cfbNet, setCfbNet] = useState('');
     const [cfbGross, setCfbGross] = useState('');
@@ -416,7 +419,7 @@ function InvoiceGenerator({ onGenerated }) {
         setResult(null);
         setErr(null);
         try {
-            const params = new URLSearchParams({ start, end });
+            const params = new URLSearchParams({ start, end, issuer });
             if (to) params.set('to', to);
             if (cfbNet !== '') params.set('cfbNet', cfbNet);
             if (cfbGross !== '') params.set('cfbGross', cfbGross);
@@ -451,6 +454,15 @@ function InvoiceGenerator({ onGenerated }) {
             <div className="inv-upload__body">
                 <div className="inv-upload__row">
                     <label>
+                        Émetteur&nbsp;:{' '}
+                        <select value={issuer} onChange={(e) => setIssuer(e.target.value)} disabled={busy}>
+                            <option value="bino">Binobrick — 9451-4502 QC inc.</option>
+                            <option value="mljq">MLJQ S.E.N.C.</option>
+                        </select>
+                    </label>
+                </div>
+                <div className="inv-upload__row">
+                    <label>
                         Période — du&nbsp;:{' '}
                         <input type="date" value={start} onChange={(e) => setStart(e.target.value)} disabled={busy} />
                     </label>
@@ -462,7 +474,7 @@ function InvoiceGenerator({ onGenerated }) {
                 </div>
 
                 <fieldset className="inv-fieldset" disabled={busy}>
-                    <legend>CFB — Canada First Bricks (CAD, taxes incluses)</legend>
+                    <legend>CFB — {isMljq ? 'Distribution Canada First Bricks inc.' : 'Canada First Bricks'} (CAD, TPS/TVQ en sus)</legend>
                     <div className="inv-upload__row">
                         <label>Montant net (payout) CAD&nbsp;:{' '}
                             <input type="number" step="0.01" min="0" placeholder="ex. 1234,56" value={cfbNet} onChange={(e) => setCfbNet(e.target.value)} />
@@ -477,7 +489,7 @@ function InvoiceGenerator({ onGenerated }) {
                 </fieldset>
 
                 <fieldset className="inv-fieldset" disabled={busy}>
-                    <legend>UFB — USA First Bricks (US → CAD, sans taxes)</legend>
+                    <legend>UFB — {isMljq ? 'USA First Bricks inc.' : 'USA First Bricks'} (US → CAD, sans taxes)</legend>
                     <div className="inv-upload__row">
                         <label>Montant net (payout) US&nbsp;:{' '}
                             <input type="number" step="0.01" min="0" placeholder="ex. 713,15" value={ufbNet} onChange={(e) => setUfbNet(e.target.value)} />

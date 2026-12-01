@@ -1,6 +1,7 @@
 import { runInvoices } from '../lib/invoiceRun.js';
 import { previousMonthYm, monthRange } from '../lib/invoice.js';
 import { jsonResponse } from '../lib/http.js';
+import { ISSUERS } from '../lib/invoiceConfig.js';
 
 const todayInTZ = (tz = 'America/Toronto') => {
     const fmt = new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -23,7 +24,8 @@ const num = (v) => (v != null && v !== '' ? Number(v) : undefined);
  * (the "Total payout for the month"); Manon's final USD→CAD rate is entered for UFB.
  *
  * Period (default: previous month): start&end=YYYY-MM-DD | ym=YYYY-MM.
- * Common params: issueDate, to, dryRun=1.
+ * Common params: issueDate, to, dryRun=1, issuer=bino|mljq (default bino — who issues the
+ * invoice: tax numbers, client legal names, and an "MLJQ-" number prefix for MLJQ).
  *
  * Manual amounts (payouts):
  *   cfbNet=…   CFB payout in CAD           → produces the CFB invoice (taxes incl.)
@@ -42,6 +44,10 @@ export const handler = async (event) => {
     const to = qs.to || undefined;
     const dataSource = qs.data === 'live' ? 'live' : (qs.data === 'history' ? 'history' : 'manual');
     const rate = num(qs.rate);
+    const issuer = (qs.issuer || 'bino').toLowerCase();   // 'bino' (défaut) | 'mljq'
+    if (!ISSUERS[issuer]) {
+        return jsonResponse(400, { error: `Invalid issuer "${qs.issuer}" — expected ${Object.keys(ISSUERS).join(' | ')}` });
+    }
 
     if (rate != null && !(rate > 0)) {
         return jsonResponse(400, { error: `Invalid rate "${qs.rate}" — expected a positive number` });
@@ -89,7 +95,7 @@ export const handler = async (event) => {
     }
 
     try {
-        const log = await runInvoices({ start, end, issueDate, to, dryRun, dataSource, salesBySource, rate, kinds });
+        const log = await runInvoices({ start, end, issueDate, to, dryRun, dataSource, salesBySource, rate, kinds, issuer });
         return jsonResponse(200, log);
     } catch (e) {
         console.error('[runInvoiceNow] FAIL', e);

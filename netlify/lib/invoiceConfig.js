@@ -117,11 +117,62 @@ export const INVOICE_KINDS = {
     },
 };
 
+// ════════════════════════════════════════════════════════════════════════════
+//  ÉMETTEURS — Binobrick (ci-dessus) et MLJQ S.E.N.C.
+// ════════════════════════════════════════════════════════════════════════════
+// MLJQ a son propre contrat de consignation (signé 2026-11) : ses factures portent ses
+// numéros de taxes et les noms légaux de CFB/UFB tels qu'au contrat, et leurs numéros
+// sont préfixés « MLJQ- » pour ne jamais entrer en collision avec ceux de Binobrick.
+// Mêmes valeurs que appscript/SortPack_invoices.gs (projet MLJQ - Sort and Pack Helper).
+const MLJQ_INFO = {
+    name: 'MLJQ S.E.N.C.',
+    address: '441, rue Le Corbusier\nBeloeil (Québec) J3G 3N8',
+    email: 'jeremie.queenton@gmail.com',
+    gst: '756555173 RT0001',
+    qst: '1234135861 TQ0001',
+};
+const MLJQ_CLIENT_CFB = {
+    name: 'Distribution Canada First Bricks inc.',
+    address: '5525, chemin de la Côte-de-Liesse\nMontréal (Québec) H4P 1A1',
+};
+const MLJQ_CLIENT_UFB = {
+    name: 'USA First Bricks inc.',
+    address: '123 Distribution Way, Suite 110\nPlattsburgh, NY 12901\nÉtats-Unis',
+};
+
 // Le courriel qui n'est PAS une coordonnée légale reste surchargée-able en dernier
 // recours par ALERT_EMAIL_TO, pour qu'un déploiement neuf atteigne quand même qqn.
 const emailToResolved = env('INVOICE_EMAIL_TO', EMAIL_TO) || ISSUER.email;
 export const INVOICE_EMAIL_TO =
     /À COMPLÉTER/.test(emailToResolved) ? env('ALERT_EMAIL_TO', '') : emailToResolved;
+
+/**
+ * Les émetteurs possibles. 'bino' est le défaut (tout ce qui existait avant MLJQ).
+ * Chacun : { key, label, issuer, clients: {CFB, UFB}, numberPrefix }.
+ */
+export const ISSUERS = {
+    bino: {
+        key: 'bino',
+        label: 'Binobrick',
+        issuer: ISSUER,
+        clients: { CFB: CLIENT, UFB: CLIENT_UFB },
+        numberPrefix: '',
+    },
+    mljq: {
+        key: 'mljq',
+        label: 'MLJQ',
+        issuer: MLJQ_INFO,
+        clients: { CFB: MLJQ_CLIENT_CFB, UFB: MLJQ_CLIENT_UFB },
+        numberPrefix: 'MLJQ-',
+    },
+};
+
+export const issuerFor = (key) => {
+    const k = String(key || 'bino').toLowerCase();
+    const spec = ISSUERS[k];
+    if (!spec) throw new Error(`Émetteur inconnu : ${key} (attendu : ${Object.keys(ISSUERS).join(', ')})`);
+    return spec;
+};
 
 // Vrai tant que les coordonnées légales ne sont pas remplies — déclenche le
 // filigrane « BROUILLON » sur le PDF et un avertissement dans le courriel.

@@ -10,7 +10,7 @@ import { buildInvoice } from './invoice.js';
 import { fetchInvoiceSales } from './invoiceData.js';
 import { renderInvoicePdf } from './invoicePdf.js';
 import { sendInvoiceEmail } from './email.js';
-import { INVOICE_EMAIL_TO, isDraftConfig } from './invoiceConfig.js';
+import { INVOICE_EMAIL_TO, isDraftConfig, issuerFor } from './invoiceConfig.js';
 
 const cad = (n) =>
     new Intl.NumberFormat('fr-CA', { style: 'currency', currency: 'CAD' }).format(Number(n) || 0);
@@ -92,11 +92,18 @@ function emailHtml({ label, period, invoiceList, draft }) {
  */
 export async function runInvoices({
     start, end, issueDate, to, dryRun = false, dataSource = 'manual', salesBySource = null, rate, kinds = ['CFB', 'UFB'],
+    issuer = 'bino',
 }) {
     const wanted = ['CFB', 'UFB'].filter((k) => kinds.includes(k));
     if (!wanted.length) throw new Error(`No valid invoice kinds in ${JSON.stringify(kinds)}`);
+    const who = issuerFor(issuer);
+    // live/history lisent les rapports du vendeur configuré (Bino) : pour MLJQ, ce serait
+    // facturer les ventes de Bino au nom de MLJQ. Seule la saisie manuelle est permise.
+    if (who.key !== 'bino' && dataSource !== 'manual') {
+        throw new Error(`Pour ${who.label}, seule la saisie manuelle des payouts est possible.`);
+    }
 
-    const log = { start, end, issueDate, dryRun, dataSource, kinds: wanted, draft: isDraftConfig() };
+    const log = { start, end, issueDate, dryRun, dataSource, kinds: wanted, issuer: who.key, draft: isDraftConfig() };
     if (Number.isFinite(rate)) log.rate = rate;
 
     // Source the payouts. Default 'manual' — the caller passes them (entered from the
@@ -111,7 +118,7 @@ export async function runInvoices({
     }
 
     const invoices = wanted.map((kind) => buildInvoice({
-        history, sales: sbs?.[KIND_SOURCE[kind]], kind, start, end, issueDate, rate,
+        history, sales: sbs?.[KIND_SOURCE[kind]], kind, start, end, issueDate, rate, issuer: who.key,
     }));
     log.invoices = Object.fromEntries(invoices.map((inv) => [inv.kind, summarize(inv)]));
 
@@ -136,7 +143,7 @@ export async function runInvoices({
     const label = period.label;
     await sendInvoiceEmail({
         to: recipient,
-        subject: `Factures ${label} — ${wanted.join(' & ')}${log.draft ? ' (BROUILLON)' : ''}`,
+        subject: `Factures ${label} — ${who.key === 'bino' ? '' : `${who.label} — `}${wanted.join(' & ')}${log.draft ? ' (BROUILLON)' : ''}`,
         html: emailHtml({ label, period, invoiceList: invoices, draft: log.draft }),
         attachments,
     });
@@ -153,6 +160,7 @@ export async function runInvoices({
             await appendInvoiceRecord({
                 number: inv.number,
                 kind: inv.kind,
+                issuer: inv.issuerKey,
                 period: { start: period.start, end: period.end, label, key: period.key },
                 issueDate: inv.issueDate,
                 client: inv.client.name,

@@ -17,6 +17,7 @@ import {
     CLIENT,
     INVOICE_KINDS,
     isDraftConfig,
+    issuerFor,
 } from './invoiceConfig.js';
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -152,9 +153,10 @@ export function addTaxes(subtotal, rates = TAX_RATES) {
  * @param {number}  [rate]     final USD→CAD rate — REQUIRED for 'UFB'.
  * @returns invoice model consumed by invoicePdf.js
  */
-export function buildInvoice({ history, sales, kind, start, end, issueDate, rate }) {
+export function buildInvoice({ history, sales, kind, start, end, issueDate, rate, issuer = 'bino' }) {
     const spec = INVOICE_KINDS[kind];
     if (!spec) throw new Error(`Unknown invoice kind: ${kind}`);
+    const who = issuerFor(issuer);   // Binobrick (défaut) ou MLJQ : émetteur, clients, préfixe
 
     const period = periodForRange(start, end);
     const collected = sales || collectSales(history, { source: spec.source, start, end });
@@ -186,15 +188,17 @@ export function buildInvoice({ history, sales, kind, start, end, issueDate, rate
 
     return {
         kind,
-        number: `${spec.numberPrefix}-${period.key}`,
+        number: `${who.numberPrefix}${spec.numberPrefix}-${period.key}`,
+        issuerKey: who.key,
+        issuerLabel: who.label,
         issueDate,
         currency: 'CAD',
         currencyNative: spec.native,        // 'USD' (UFB) or 'CAD' (CFB)
         draft: isDraftConfig(),
         period,
         store: spec.store,
-        issuer: { ...ISSUER },
-        client: { ...(spec.client || CLIENT) },
+        issuer: { ...(who.issuer || ISSUER) },
+        client: { ...(who.clients[kind] || spec.client || CLIENT) },
         taxable,
         taxRates: { ...TAX_RATES },
         sales: {
