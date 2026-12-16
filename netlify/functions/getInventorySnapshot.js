@@ -1,5 +1,7 @@
-import { readBsx, readSalesHistory, readInventoryHistory } from '../lib/blobs.js';
+import { readBsx, readSalesHistory, readInventoryHistory, readMljqSales } from '../lib/blobs.js';
 import { parseBsx, inventorySnapshot } from '../lib/bsx.js';
+import { parseVendor } from '../lib/cfb.js';
+import { mljqInventoryHistory } from '../lib/mljqStats.js';
 import { jsonResponse } from '../lib/http.js';
 
 const median = (values) => {
@@ -122,15 +124,34 @@ function bucketSales(history) {
     };
 }
 
-export const handler = async () => {
-    try {
-        const bsx = await readBsx();
-        if (!bsx) return jsonResponse(404, { error: 'No inventory yet. Seed via /api/seedInventory.' });
-        const doc = parseBsx(bsx);
-        const snapshot = inventorySnapshot(doc);
+// Binobrick's inventory is its .bsx; MLJQ has none, so its latest CFB batch-report
+// totals stand in — null (never a zero) until one has been read.
+async function loadVendor(vendor) {
+    if (vendor === 'mljq') {
+        const [history, invHistory] = await Promise.all([readMljqSales(), mljqInventoryHistory()]);
+        return { snapshot: invHistory[invHistory.length - 1] || null, history, invHistory };
+    }
+    const bsx = await readBsx();
+    if (!bsx) return null;
+    return {
+        snapshot: inventorySnapshot(parseBsx(bsx)),
+        history: await readSalesHistory(),
+        invHistory: await readInventoryHistory(),
+    };
+}
 
-        const history = await readSalesHistory();
-        const invHistory = await readInventoryHistory();
+/** ?vendor=binobrick (default) | mljq */
+export const handler = async (event) => {
+    let vendor;
+    try {
+        vendor = parseVendor(event.queryStringParameters?.vendor);
+    } catch (e) {
+        return jsonResponse(400, { error: e.message });
+    }
+    try {
+        const loaded = await loadVendor(vendor);
+        if (!loaded) return jsonResponse(404, { error: 'No inventory yet. Seed via /api/seedInventory.' });
+        const { snapshot, history, invHistory } = loaded;
         const buckets = bucketSales(history);
 
         // Light payload: no full snapshot history (loaded lazily via

@@ -3,6 +3,7 @@ import {
     LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid,
     BarChart, Bar, Legend,
 } from 'recharts';
+import { useSearchParams } from 'react-router-dom';
 import { getInventorySnapshot, getInventoryHistory } from '../utils/api';
 import './InventoryDashboard.css';
 
@@ -21,6 +22,9 @@ const fmtMoneyShort = (n) => {
 };
 
 const fmtInt = (n) => Number(n || 0).toLocaleString('fr-CA');
+
+// The two sellers on the CFB/UFB account. Binobrick is the default; MLJQ is ?vendeur=mljq.
+const VENDORS = { binobrick: 'Binobrick', mljq: 'MLJQ' };
 
 function Kpi({ label, value, sub }) {
     return (
@@ -349,6 +353,132 @@ function RunIngest() {
                                     {sourceErrors.map((s) => <li key={s.source}>{s.source} : {s.error}</li>)}
                                 </ul>
                             )}
+                        </div>
+                    )}
+                    {err && <div className="inv-upload__err">⚠ {err}</div>}
+                </div>
+            )}
+        </section>
+    );
+}
+
+// Re-read MLJQ's sales for a period: its first load, or a correction. Statistics only,
+// so it can be repeated freely — no .bsx and no accounting sheet involved.
+function MljqIngest({ lastDate, onIngested }) {
+    const [token, setToken] = useState(() => {
+        try { return localStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch { return ''; }
+    });
+    // With nothing stored yet, start from MLJQ's first month of sales (October 2026).
+    const [from, setFrom] = useState(lastDate || '2026-10-01');
+    const [to, setTo] = useState(() => ymdLocal(new Date(Date.now() - 86400000)));
+    const [busy, setBusy] = useState(false);
+    const [result, setResult] = useState(null);
+    const [err, setErr] = useState(null);
+    const [open, setOpen] = useState(!lastDate);
+
+    const persistToken = (v) => {
+        setToken(v);
+        try {
+            if (v) localStorage.setItem(TOKEN_STORAGE_KEY, v);
+            else localStorage.removeItem(TOKEN_STORAGE_KEY);
+        } catch { /* ignore */ }
+    };
+
+    const submit = async (dryRun) => {
+        setBusy(true);
+        setResult(null);
+        setErr(null);
+        try {
+            const params = new URLSearchParams({ vendor: 'mljq', startDate: from, endDate: to });
+            if (dryRun) params.set('dryRun', '1');
+            const res = await fetch(`/.netlify/functions/runIngestNow?${params.toString()}`, {
+                method: 'POST',
+                headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+            setResult(data);
+            if (data.sources.some((s) => s.stored)) onIngested?.();
+        } catch (e) {
+            setErr(e.message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const sources = result?.sources || [];
+
+    return (
+        <section className="inv-card inv-upload">
+            <div className="inv-card__head">
+                <h2>Lire les ventes MLJQ</h2>
+                <button type="button" className="inv-tab" onClick={() => setOpen((v) => !v)}>
+                    {open ? 'Fermer' : 'Ouvrir'}
+                </button>
+            </div>
+            {open && (
+                <div className="inv-upload__body">
+                    <p className="inv-upload__hint">
+                        Relit les rapports CFB et UFB de MLJQ et remplace les journées de la période.
+                        Statistiques seulement : rien n'est posté dans les feuilles comptables.
+                    </p>
+                    <div className="inv-upload__row">
+                        <label>Du&nbsp;:{' '}
+                            <input type="date" value={from} max={to} onChange={(e) => setFrom(e.target.value)} disabled={busy} />
+                        </label>
+                        <label>Au&nbsp;:{' '}
+                            <input type="date" value={to} onChange={(e) => setTo(e.target.value)} disabled={busy} />
+                        </label>
+                    </div>
+                    <div className="inv-upload__row">
+                        <input
+                            type="password"
+                            placeholder="Ingest token (laisse vide si non requis)"
+                            value={token}
+                            onChange={(e) => persistToken(e.target.value)}
+                            disabled={busy}
+                            className="inv-upload__token"
+                        />
+                    </div>
+                    <div className="inv-upload__row">
+                        <button type="button" className="inv-upload__submit" onClick={() => submit(true)} disabled={busy || !from || !to}>
+                            {busy ? 'Lecture en cours…' : 'Aperçu'}
+                        </button>
+                        <button type="button" className="inv-upload__submit" onClick={() => submit(false)} disabled={busy || !from || !to}>
+                            Enregistrer
+                        </button>
+                    </div>
+                    {result && (
+                        <div className="inv-upload__ok">
+                            <div style={{ marginBottom: 6 }}>
+                                {result.dryRun ? '👁 Aperçu, rien enregistré · ' : 'Période lue · '}
+                                du {result.startDate} au {result.endDate}
+                            </div>
+                            <table className="inv-invoice-table">
+                                <thead>
+                                    <tr>
+                                        <th>Source</th>
+                                        <th style={{ textAlign: 'right' }}>Jours avec ventes</th>
+                                        <th style={{ textAlign: 'right' }}>Pièces</th>
+                                        <th style={{ textAlign: 'right' }}>Ventes brutes (CAD)</th>
+                                        <th style={{ textAlign: 'right' }}>Payout (CAD)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {sources.filter((s) => s.totals).map((s) => (
+                                        <tr key={s.source}>
+                                            <td>{s.source}</td>
+                                            <td style={{ textAlign: 'right' }}>{fmtInt(s.days)}</td>
+                                            <td style={{ textAlign: 'right' }}>{fmtInt(s.totals.parts)}</td>
+                                            <td style={{ textAlign: 'right' }}>{fmtMoney(s.totals.total)}</td>
+                                            <td style={{ textAlign: 'right' }}>{fmtMoney(s.totals.payout)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            {sources.filter((s) => s.error).map((s) => (
+                                <div key={s.source} className="inv-upload__err">⚠ {s.source} : {s.error}</div>
+                            ))}
                         </div>
                     )}
                     {err && <div className="inv-upload__err">⚠ {err}</div>}
@@ -984,6 +1114,31 @@ function DaySales({ daily }) {
 }
 
 export default function InventoryDashboard() {
+    const [params, setParams] = useSearchParams();
+    const vendor = Object.hasOwn(VENDORS, params.get('vendeur') || '') ? params.get('vendeur') : 'binobrick';
+    return (
+        <div className="inv-dash">
+            <div className="inv-vendors" role="group" aria-label="Vendeur">
+                {Object.entries(VENDORS).map(([key, label]) => (
+                    <button
+                        key={key}
+                        type="button"
+                        aria-pressed={vendor === key}
+                        className={`inv-tab ${vendor === key ? 'inv-tab--active' : ''}`}
+                        onClick={() => setParams(key === 'binobrick' ? {} : { vendeur: key })}
+                    >
+                        {label}
+                    </button>
+                ))}
+            </div>
+            {/* key: switching seller starts from a clean state, never mixing two sellers' data */}
+            <VendorDashboard key={vendor} vendor={vendor} />
+        </div>
+    );
+}
+
+function VendorDashboard({ vendor }) {
+    const isMljq = vendor === 'mljq';
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [err, setErr] = useState(null);
@@ -993,6 +1148,7 @@ export default function InventoryDashboard() {
     const [reloadTick, setReloadTick] = useState(0);
     const [invoiceTick, setInvoiceTick] = useState(0);
     const [tab, setTab] = useState('sales');
+    const [bucket, setBucket] = useState('monthly');   // weekly | monthly
     // Snapshot history is loaded lazily the first time the Inventaire tab is opened,
     // to keep the initial dashboard load light.
     const [invHistory, setInvHistory] = useState(null);
@@ -1005,7 +1161,7 @@ export default function InventoryDashboard() {
             try {
                 setLoading(true);
                 setErr(null);
-                const d = await getInventorySnapshot();
+                const d = await getInventorySnapshot(vendor);
                 if (!cancel) setData(d);
             } catch (e) {
                 if (!cancel) setErr(e.message || 'Erreur de chargement');
@@ -1014,17 +1170,17 @@ export default function InventoryDashboard() {
             }
         })();
         return () => { cancel = true; };
-    }, [reloadTick]);
+    }, [reloadTick, vendor]);
 
     // Lazy-load the inventory snapshot history when the Inventaire tab first opens.
     useEffect(() => {
-        if (tab !== 'inventory' || invHistory !== null || invHistoryLoading) return;
+        if (tab !== 'inventory' || invHistory !== null) return;
         let cancel = false;
         (async () => {
             try {
                 setInvHistoryLoading(true);
                 setInvHistoryErr(null);
-                const d = await getInventoryHistory();
+                const d = await getInventoryHistory(vendor);
                 if (!cancel) setInvHistory(d.history || []);
             } catch (e) {
                 if (!cancel) setInvHistoryErr(e.message || 'Erreur de chargement');
@@ -1033,7 +1189,8 @@ export default function InventoryDashboard() {
             }
         })();
         return () => { cancel = true; };
-    }, [tab, invHistory, invHistoryLoading]);
+        // Not invHistoryLoading: setting it would re-run this effect and cancel its own request.
+    }, [tab, invHistory, vendor]);
 
     const dailySeries = useMemo(() => {
         const all = data?.sales?.daily || [];
@@ -1129,7 +1286,8 @@ export default function InventoryDashboard() {
     // one point per day server-side, so use it as-is.
     const invSeries = invHistory || [];
 
-    if (loading) return <div className="inv-page-loading">Chargement de l'inventaire…</div>;
+    // A reload keeps the page (and the result just shown) in place.
+    if (loading && !data) return <div className="inv-page-loading">Chargement de l'inventaire…</div>;
     if (err) return <div className="inv-error">⚠ {err}</div>;
     if (!data) return null;
 
@@ -1137,19 +1295,34 @@ export default function InventoryDashboard() {
     const sales = data.sales;
 
     return (
-        <div className="inv-dash">
+        <>
             <header className="inv-header">
-                <h1>Inventaire CFB</h1>
+                <h1>{isMljq ? 'Inventaire CFB — MLJQ' : 'Inventaire CFB'}</h1>
                 <p className="inv-subtitle">
-                    {fmtInt(inv.totalLots)} lots · {fmtInt(inv.totalParts)} pièces ·
-                    valeur estimée {fmtMoney(inv.totalValue)}
+                    {inv ? (
+                        <>
+                            {fmtInt(inv.totalLots)} lots · {fmtInt(inv.totalParts)} pièces ·
+                            valeur estimée {fmtMoney(inv.totalValue)}
+                            {isMljq && ` (au ${inv.date})`}
+                        </>
+                    ) : "Valeur d'inventaire pas encore lue"}
                 </p>
             </header>
 
-            <UploadBsx onUploaded={() => setReloadTick((n) => n + 1)} />
-            <RunIngest />
+            {/* The .bsx, the daily ingest and the weekly push are Binobrick's alone. */}
+            {isMljq ? (
+                <MljqIngest
+                    lastDate={sales.daily?.[sales.daily.length - 1]?.key}
+                    onIngested={() => setReloadTick((n) => n + 1)}
+                />
+            ) : (
+                <>
+                    <UploadBsx onUploaded={() => setReloadTick((n) => n + 1)} />
+                    <RunIngest />
+                </>
+            )}
             <CookieCheck />
-            <WeeklyPush />
+            {!isMljq && <WeeklyPush />}
 
             <nav className="inv-tabs-nav">
                 <button
@@ -1220,7 +1393,7 @@ export default function InventoryDashboard() {
                         />
                     </section>
 
-                    <DaySales daily={sales.daily || []} />
+                    <DaySales key={sales.daily?.[sales.daily.length - 1]?.key} daily={sales.daily || []} />
 
                     <section className="inv-card">
                         <div className="inv-card__head">
@@ -1288,15 +1461,28 @@ export default function InventoryDashboard() {
                     </section>
 
                     <section className="inv-card">
-                        <div className="inv-card__head"><h2>Mensuel</h2></div>
+                        <div className="inv-card__head">
+                            <h2>{bucket === 'weekly' ? 'Hebdomadaire' : 'Mensuel'}</h2>
+                            <div className="inv-range-tabs">
+                                {[['weekly', 'Semaine'], ['monthly', 'Mois']].map(([key, label]) => (
+                                    <button
+                                        key={key}
+                                        className={`inv-tab ${bucket === key ? 'inv-tab--active' : ''}`}
+                                        onClick={() => setBucket(key)}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
                         <div className="inv-chart">
                             <ResponsiveContainer width="100%" height={220}>
-                                <BarChart data={sales.monthly || []} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                                <BarChart data={(bucket === 'weekly' ? sales.weekly?.slice(-26) : sales.monthly) || []} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
                                     <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                                     <XAxis dataKey="key" tick={{ fontSize: 11 }} />
                                     <YAxis tick={{ fontSize: 11 }} tickFormatter={fmtMoneyShort} />
                                     <Tooltip formatter={(v) => fmtMoney(v)} />
-                                    <Bar dataKey="payout" fill="#10B981" radius={[4, 4, 0, 0]} />
+                                    <Bar dataKey="payout" name="Payout" fill="#10B981" radius={[4, 4, 0, 0]} />
                                 </BarChart>
                             </ResponsiveContainer>
                         </div>
@@ -1309,15 +1495,18 @@ export default function InventoryDashboard() {
                     <section className="inv-kpis">
                         <Kpi
                             label="Lots actifs"
-                            value={fmtInt(inv.totalLots)}
+                            value={inv ? fmtInt(inv.totalLots) : '—'}
                         />
                         <Kpi
                             label="Pièces totales"
-                            value={fmtInt(inv.totalParts)}
+                            value={inv ? fmtInt(inv.totalParts) : '—'}
                         />
                         <Kpi
                             label="Valeur estimée"
-                            value={fmtMoney(inv.totalValue)}
+                            value={inv ? fmtMoney(inv.totalValue) : '—'}
+                            sub={inv?.bySource
+                                ? `CFB ${fmtMoney(inv.bySource.CA?.value)} · UFB ${fmtMoney(inv.bySource.US?.value)}`
+                                : null}
                         />
                         <Kpi
                             label="Snapshots enregistrés"
@@ -1396,6 +1585,6 @@ export default function InventoryDashboard() {
                     <InvoiceHistory reloadTick={invoiceTick} />
                 </>
             )}
-        </div>
+        </>
     );
 }

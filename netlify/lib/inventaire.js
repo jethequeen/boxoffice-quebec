@@ -1,5 +1,5 @@
 import * as cheerio from 'cheerio';
-import { fetchHtml } from './cfb.js';
+import { fetchHtml, VENDORS } from './cfb.js';
 import { getUsdCadRate } from './fx.js';
 
 /**
@@ -23,13 +23,6 @@ import { getUsdCadRate } from './fx.js';
 const BATCH_NEW_PATH = '/bricklink/inventory_vendor_batch_reports/new';
 const BATCH_POST_PATH = '/bricklink/inventory_vendor_batch_reports';
 const TZ = 'America/Toronto';
-
-// Dropdown labels accepted per seller (case-insensitive substring). The US portal
-// listed MLJQ as "MLJC" for a while; both are accepted so a relabel can't break it.
-export const VENDORS = {
-    binobrick: ['bino'],
-    mljq: ['mljq', 'mljc'],
-};
 
 const SOURCE_KEY = { CA: 'cfb', US: 'ufb' };
 
@@ -179,6 +172,35 @@ async function readOne(source, vendorKey, date) {
         throw new Error(`CFB[${source}] ${vendorKey}: report is as of ${report.asOf}, asked ${date}`);
     }
     return { source, vendorKey, ...report, ms: Date.now() - t0 };
+}
+
+/**
+ * One seller's inventory on both portals as of `date`, in CAD, shaped like the
+ * dashboard's inventory history. All-or-nothing, like captureInventaire below.
+ */
+export async function readVendorInventory(vendorKey, date) {
+    const [fx, ...reads] = await Promise.all([
+        getUsdCadRate(date),
+        ...Object.keys(SOURCE_KEY).map((source) => readOne(source, vendorKey, date)),
+    ]);
+    const bySource = {};
+    for (const r of reads) {
+        bySource[r.source] = {
+            value: round2(r.source === 'US' ? r.value * fx.rate : r.value),
+            parts: r.pieces,
+            lots: r.lots,
+        };
+    }
+    const sum = (k) => Object.values(bySource).reduce((a, s) => a + (s[k] || 0), 0);
+    return {
+        date,
+        timestamp: new Date().toISOString(),
+        totalValue: round2(sum('value')),
+        totalParts: sum('parts'),
+        totalLots: sum('lots'),
+        bySource,
+        fx,
+    };
 }
 
 /**

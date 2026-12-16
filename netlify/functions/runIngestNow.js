@@ -5,7 +5,9 @@ import {
     aggregateRows,
     decrementsFromRows,
     isSheetableSale,
+    parseVendor,
 } from '../lib/cfb.js';
+import { ingestMljq } from '../lib/mljqStats.js';
 import {
     readBsx,
     writeBsx,
@@ -200,6 +202,23 @@ export const handler = async (event) => {
     const date = qs.date || todayInTZ();
     const startDate = qs.startDate || date;
     const endDate = qs.endDate || date;
+
+    // MLJQ: statistics only (its own blobs) — never Binobrick's inventory.bsx, nor the
+    // accounting sheets, which the Sort and Pack project feeds. Handled apart so none
+    // of the modes below can reach it. Re-reading a period is safe, so `replace` and
+    // `force` have no meaning here.
+    try {
+        if (parseVendor(qs.vendor) === 'mljq') {
+            if (postOnlyMode || qs.target) {
+                return jsonResponse(400, { error: 'MLJQ sales are never posted to the sheets from here.' });
+            }
+            const log = await ingestMljq({ from: startDate, to: endDate, sources: parseSources(qs.source), dryRun });
+            return jsonResponse(200, log);
+        }
+    } catch (e) {
+        console.error('[runIngestNow:mljq] FAIL', e);
+        return jsonResponse(400, { error: e.message });
+    }
 
     let sources;
     let target;  // 'old' | 'new' | null (both) — which sheets webhook(s) fire

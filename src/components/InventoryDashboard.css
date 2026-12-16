@@ -508,3 +508,13 @@
     padding: 6px 10px;
     border-bottom: 1px solid #f1f1f1;
 }
+
+/* Seller switch (Binobrick / MLJQ), reusing .inv-tab buttons */
+.inv-vendors {
+    display: flex;
+    align-self: flex-start;
+    gap: 4px;
+    background: #f3f4f6;
+    padding: 4px;
+    border-radius: 8px;
+}

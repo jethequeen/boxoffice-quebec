@@ -6,6 +6,8 @@ const STORE_NAME = 'inventory';
 const BSX_KEY = 'inventory.bsx';
 const SALES_KEY = 'sales-history.json';
 const INV_HISTORY_KEY = 'inventory-history.json';
+const MLJQ_SALES_KEY = 'sales-history-mljq.json';
+const MLJQ_INV_HISTORY_KEY = 'inventory-history-mljq.json';
 const COOKIES_KEY = 'cfb-cookies.json';
 const PENDING_BACKFILL_KEY = 'pending-backfill.json';
 const INVOICE_HISTORY_KEY = 'invoice-history.json';
@@ -127,6 +129,31 @@ export async function appendInventorySnapshot(snapshot) {
     history.push(snapshot);
     await store().setJSON(INV_HISTORY_KEY, history);
     return history;
+}
+
+/**
+ * MLJQ's sales and inventory, in their own blobs: the keys above are Binobrick's only
+ * (its entries carry no vendor tag), so neither seller can ever leak into the other.
+ * Same entry shapes as Binobrick's, written by lib/mljqStats.js.
+ */
+export async function readMljqSales() {
+    const raw = await store().get(MLJQ_SALES_KEY, { type: 'json' });
+    return Array.isArray(raw) ? raw : [];
+}
+
+export async function writeMljqSales(history) {
+    await store().setJSON(MLJQ_SALES_KEY, history);
+}
+
+export async function readMljqInventoryHistory() {
+    const raw = await store().get(MLJQ_INV_HISTORY_KEY, { type: 'json' });
+    return Array.isArray(raw) ? raw : [];
+}
+
+export async function appendMljqInventorySnapshot(snapshot) {
+    const history = await readMljqInventoryHistory();
+    history.push(snapshot);
+    await store().setJSON(MLJQ_INV_HISTORY_KEY, history);
 }
 
 /**

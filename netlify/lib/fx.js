@@ -17,6 +17,38 @@ const LOOKBACK_DAYS = 10;
 
 const ymd = (d) => d.toISOString().slice(0, 10);
 
+async function fetchObservations(start, end) {
+    const url = `https://www.bankofcanada.ca/valet/observations/${VALET_SERIES}/json`
+        + `?start_date=${start}&end_date=${end}`;
+    const res = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        throw new Error(`BoC Valet ${res.status} — ${text.slice(0, 200)}`);
+    }
+    const data = await res.json();
+    return Array.isArray(data?.observations) ? data.observations : [];
+}
+
+const lookbackStart = (date) =>
+    ymd(new Date(new Date(date + 'T00:00:00Z').getTime() - LOOKBACK_DAYS * 86400000));
+
+// Observations come oldest→newest; walk back to the latest numeric value on/before `date`.
+function latestRate(obs, date) {
+    for (let i = obs.length - 1; i >= 0; i--) {
+        const v = Number(obs[i]?.[VALET_SERIES]?.v);
+        if (obs[i].d <= date && Number.isFinite(v) && v > 0) {
+            return { rate: v, rateDate: obs[i].d, source: 'boc' };
+        }
+    }
+    throw new Error(`BoC Valet returned no usable ${VALET_SERIES} observation for ${date}`);
+}
+
+/** Rates for a whole period in one request: returns (date) → { rate, rateDate, source }. */
+export async function getUsdCadRates(from, to) {
+    const obs = await fetchObservations(lookbackStart(from), to);
+    return (date) => latestRate(obs, date);
+}
+
 /**
  * Fetch the USD→CAD rate for `date` (YYYY-MM-DD) or the most recent business day
  * before it. Returns { rate, rateDate, source }. Throws if the API is unreachable
@@ -25,26 +57,7 @@ const ymd = (d) => d.toISOString().slice(0, 10);
  */
 export async function getUsdCadRate(date) {
     const end = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : ymd(new Date());
-    const start = ymd(new Date(new Date(end + 'T00:00:00Z').getTime() - LOOKBACK_DAYS * 86400000));
-    const url = `https://www.bankofcanada.ca/valet/observations/${VALET_SERIES}/json`
-        + `?start_date=${start}&end_date=${end}`;
-
-    const res = await fetch(url, { headers: { Accept: 'application/json' } });
-    if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        throw new Error(`BoC Valet ${res.status} — ${text.slice(0, 200)}`);
-    }
-    const data = await res.json();
-    const obs = Array.isArray(data?.observations) ? data.observations : [];
-
-    // Observations come oldest→newest; walk back to the latest numeric value.
-    for (let i = obs.length - 1; i >= 0; i--) {
-        const v = Number(obs[i]?.[VALET_SERIES]?.v);
-        if (Number.isFinite(v) && v > 0) {
-            return { rate: v, rateDate: obs[i].d, source: 'boc' };
-        }
-    }
-    throw new Error(`BoC Valet returned no usable ${VALET_SERIES} observation for ${start}..${end}`);
+    return latestRate(await fetchObservations(lookbackStart(end), end), end);
 }
 
 const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;

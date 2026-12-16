@@ -141,8 +141,8 @@ export const getForecast = (movieId) =>
 export const getAutocomplete = (type, query) =>
     apiCall('getAutocomplete', { query: { type, query } });
 
-export const getInventorySnapshot = () =>
-    apiCall('getInventorySnapshot');
+export const getInventorySnapshot = (vendor) =>
+    apiCall('getInventorySnapshot', { query: { vendor } });
 
-export const getInventoryHistory = () =>
-    apiCall('getInventoryHistory');
+export const getInventoryHistory = (vendor) =>
+    apiCall('getInventoryHistory', { query: { vendor } });

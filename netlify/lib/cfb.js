@@ -41,6 +41,25 @@ export const SOURCES = {
     US: { base: 'https://usmocs.canadafirstbricks.com', cookieEnv: 'CFB_COOKIE_US' },
 };
 
+/**
+ * The sellers sharing this CFB/UFB account, with the dropdown labels accepted for each
+ * (case-insensitive substring). The US portal listed MLJQ as "MLJC" for a while; both
+ * are accepted so a relabel can't break it.
+ */
+export const VENDORS = {
+    binobrick: ['bino'],
+    mljq: ['mljq', 'mljc'],
+};
+
+/** The vendor key asked for in a query string — Binobrick when absent, throws if unknown. */
+export function parseVendor(raw) {
+    const key = String(raw || 'binobrick').trim().toLowerCase();
+    if (!Object.hasOwn(VENDORS, key)) {
+        throw new Error(`Unknown vendor "${raw}" — expected ${Object.keys(VENDORS).join(' or ')}`);
+    }
+    return key;
+}
+
 const siteConfig = (source) => {
     const cfg = SOURCES[source];
     if (!cfg) throw new Error(`Unknown CFB source "${source}" — expected CA or US`);
@@ -81,16 +100,21 @@ export async function fetchHtml(source, path, init = {}) {
     return { text, res };
 }
 
+// Labels accepted when picking the report's vendor. CFB_VENDOR can still override
+// Binobrick's keyword; it never affects another seller.
+const reportAliases = (vendorKey) =>
+    (vendorKey === 'binobrick' && process.env.CFB_VENDOR
+        ? [process.env.CFB_VENDOR.toLowerCase()]
+        : VENDORS[parseVendor(vendorKey)]);
+
 /**
  * Loads /new and pulls CSRF, form action, all named inputs (with defaults),
- * and identifies the start/end-date input names heuristically.
+ * and identifies the start/end-date input names heuristically. `vendor` in the
+ * result is the dropdown option matching `vendorKey`, or null when it's missing —
+ * the form's default option is another seller, so callers must not submit it then.
  */
-// Which vendor's report to pull. A second vendor (MLJQ) was added to the account
-// 2026-09, so the vendor <select> can now default to the wrong one — yielding an
-// empty ($0) report. We force the option whose text/value contains this keyword.
-const VENDOR_KEYWORD = (process.env.CFB_VENDOR || 'bino').toLowerCase();
-
-export async function loadReportForm(source = 'CA') {
+export async function loadReportForm(source = 'CA', vendorKey = 'binobrick') {
+    const aliases = reportAliases(vendorKey);
     const { text } = await fetchHtml(source, REPORT_NEW_PATH);
     const $ = cheerio.load(text);
 
@@ -106,7 +130,8 @@ export async function loadReportForm(source = 'CA') {
     const fields = {};
     let startName = null;
     let endName = null;
-    let vendor = null;   // { field, value, label } once the Binobrick option is found
+    let vendor = null;   // { field, value, label } once the wanted seller's option is found
+    const vendorLabels = [];
 
     $effectiveForm.find('input,select,textarea').each((_, el) => {
         const $el = $(el);
@@ -116,14 +141,17 @@ export async function loadReportForm(source = 'CA') {
 
         let value = '';
         if (tag === 'select') {
-            // Prefer the option matching our vendor over the default — a new vendor
-            // on the account (MLJQ) can otherwise become the default → $0 report.
+            // Prefer the option matching the wanted seller over the default, which is
+            // whichever seller the portal lists first.
             let $vendorOpt = null;
+            if (/vendor_id/.test(name)) {
+                $el.find('option').each((__, opt) => { vendorLabels.push($(opt).text().trim()); });
+            }
             $el.find('option').each((__, opt) => {
                 if ($vendorOpt) return;
                 const $opt = $(opt);
                 const hay = `${$opt.attr('value') || ''} ${$opt.text() || ''}`.toLowerCase();
-                if (hay.includes(VENDOR_KEYWORD)) $vendorOpt = $opt;
+                if (aliases.some((a) => hay.includes(a))) $vendorOpt = $opt;
             });
             if ($vendorOpt) {
                 value = $vendorOpt.attr('value') ?? $vendorOpt.text().trim() ?? '';
@@ -154,7 +182,7 @@ export async function loadReportForm(source = 'CA') {
         if (!endName && looksLikeDate && /\b(end|to|until)\b/.test(lower)) endName = name;
     });
 
-    return { csrf, action, fields, startName, endName, vendor };
+    return { csrf, action, fields, startName, endName, vendor, vendorLabels };
 }
 
 /**
@@ -175,14 +203,13 @@ export async function checkSession(source) {
 /**
  * POST the form. Always passes startDate/endDate when provided. The server returns
  * a 302 to /bricklink/inventory_vendor_reports/{uuid}; fetch follows it and we get
- * the rendered report HTML.
+ * the rendered report HTML. Throws if `vendorKey` isn't in the vendor dropdown: the
+ * form would otherwise return the default seller's sales under the wrong name.
  */
-export async function generateReport({ startDate, endDate, source = 'CA' } = {}) {
-    const { csrf, action, fields, startName, endName, vendor } = await loadReportForm(source);
-    // Guard against a silent wrong-vendor $0 report: if the form has a vendor picker
-    // but no option matched our keyword, surface it instead of pulling MLJQ's data.
+export async function generateReport({ startDate, endDate, source = 'CA', vendorKey = 'binobrick' } = {}) {
+    const { csrf, action, fields, startName, endName, vendor, vendorLabels } = await loadReportForm(source, vendorKey);
     if (!vendor) {
-        console.warn(`[cfb:${source}] no vendor option matched "${VENDOR_KEYWORD}" — using the form default`);
+        throw new Error(`CFB[${source}] seller "${vendorKey}" not in the vendor list (${vendorLabels.join(', ') || 'empty'})`);
     }
     const body = new URLSearchParams();
     body.set('_csrf_token', csrf);
