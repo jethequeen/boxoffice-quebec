@@ -74,9 +74,12 @@ function leadingInt(text) {
 
 /**
  * Totals of a rendered batch report. The portal computes them itself in the
- * <tfoot>: Total | N Lots | … | Qty Added | Qty Sold | Qty Remaining | | Total
- * Actual Value. The header repeats the seller name, the value and "as of" date.
- * Throws if the value can't be read — a layout change must never become a $0.
+ * <tfoot>; the header repeats the seller name, the value and "as of" date.
+ * Columns are found by their heading, never by position: in December 2026 the portal
+ * appended a "Total Actual Cost" column, and reading the last cell returned the cost
+ * instead of the value (more than 100× too low).
+ * Throws if the value can't be read, or if the footer and the header disagree — a
+ * layout change must never become a wrong inventory.
  */
 export function parseBatchReport(html) {
     const $ = cheerio.load(html);
@@ -85,19 +88,33 @@ export function parseBatchReport(html) {
     const headerValue = parseMoney($h3.filter((_, el) => /^\s*\$/.test($(el).text())).first().text());
     const asOf = ($('main h4').first().text().match(/as of\s*(\d{4}-\d{2}-\d{2})/i) || [])[1] || null;
 
-    const $cells = $('table tfoot tr').first().find('td');
-    const cell = (i) => $cells.eq(i).text();
-    const value = $cells.length ? parseMoney(cell($cells.length - 1)) : headerValue;
+    const headings = $('table thead tr').first().find('th,td')
+        .map((_, el) => $(el).text().replace(/\s+/g, ' ').trim().toLowerCase()).get();
+    const footer = {};   // heading → footer cell text (expanding colspans)
+    let lots = null;
+    let col = 0;
+    $('table tfoot tr').first().find('th,td').each((_, el) => {
+        const text = $(el).text();
+        if (headings[col]) footer[headings[col]] = text;
+        if (/\bLots?\b/i.test(text)) lots = leadingInt(text);
+        col += Number($(el).attr('colspan') || 1);
+    });
+
+    const footerValue = parseMoney(footer['total actual value']);
+    const value = footerValue ?? headerValue;
     if (value == null) throw new Error('Batch report: total value not found (layout changed?)');
+    if (footerValue != null && headerValue != null && Math.abs(footerValue - headerValue) > 0.01) {
+        throw new Error(`Batch report: footer value ${footerValue} ≠ header value ${headerValue} (layout changed?)`);
+    }
 
     return {
         vendor,
         asOf,
         value,
-        lots: $cells.length ? leadingInt(cell(1)) : null,
-        qtyAdded: $cells.length ? leadingInt(cell(3)) : null,
-        qtySold: $cells.length ? leadingInt(cell(4)) : null,
-        pieces: $cells.length ? leadingInt(cell(5)) : null,   // Qty Remaining = still in stock
+        lots,
+        qtyAdded: leadingInt(footer['qty added']),
+        qtySold: leadingInt(footer['qty sold']),
+        pieces: leadingInt(footer['qty remaining']),   // = still in stock
     };
 }
 
