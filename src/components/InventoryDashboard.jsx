@@ -5,6 +5,7 @@ import {
 } from 'recharts';
 import { useSearchParams } from 'react-router-dom';
 import { getInventorySnapshot, getInventoryHistory, loginMljq } from '../utils/api';
+import { dailyTrend, periodTrend } from '../utils/salesTrend';
 import './InventoryDashboard.css';
 
 const TOKEN_STORAGE_KEY = 'cfb_ingest_token';
@@ -1203,6 +1204,44 @@ function DaySales({ daily }) {
     );
 }
 
+// Trend (extreme periods left out) or the exact figures, for both sales graphs.
+function TrendToggle({ trend, onChange }) {
+    return (
+        <div className="inv-range-tabs" role="group" aria-label="Courbe affichée">
+            {[[true, 'Tendance'], [false, 'Valeurs réelles']].map(([key, label]) => (
+                <button
+                    key={label}
+                    type="button"
+                    aria-pressed={trend === key}
+                    className={`inv-tab ${trend === key ? 'inv-tab--active' : ''}`}
+                    onClick={() => onChange(key)}
+                >
+                    {label}
+                </button>
+            ))}
+        </div>
+    );
+}
+
+// Tooltip of a trend graph: the curve's level, then what was really sold.
+function TrendTooltip({ active, label, payload }) {
+    if (!active || !payload?.length) return null;
+    const row = payload[0].payload;
+    return (
+        <div className="inv-trend-tip">
+            <strong>{label}</strong>
+            {payload.map((p) => (
+                <div key={p.dataKey}>
+                    <span className="inv-trend-tip__mark" style={{ background: p.stroke }} />
+                    {p.name} : tendance {fmtMoney(p.value)}
+                    {row[p.dataKey.replace('Trend', '')] != null
+                        && <span className="inv-trend-tip__real"> · réel {fmtMoney(row[p.dataKey.replace('Trend', '')])}</span>}
+                </div>
+            ))}
+        </div>
+    );
+}
+
 export default function InventoryDashboard() {
     const [params, setParams] = useSearchParams();
     const vendor = Object.hasOwn(VENDORS, params.get('vendeur') || '') ? params.get('vendeur') : 'binobrick';
@@ -1240,6 +1279,7 @@ function VendorDashboard({ vendor }) {
     const [invoiceTick, setInvoiceTick] = useState(0);
     const [tab, setTab] = useState('sales');
     const [bucket, setBucket] = useState('monthly');   // weekly | monthly
+    const [trend, setTrend] = useState(true);   // sales graphs: smoothed trend, or exact figures
     // Snapshot history is loaded lazily the first time the Inventaire tab is opened,
     // to keep the initial dashboard load light.
     const [invHistory, setInvHistory] = useState(null);
@@ -1304,6 +1344,33 @@ function VendorDashboard({ vendor }) {
         })),
         [dailySeries],
     );
+
+    // The trend is computed on the whole history, then cut to the displayed range, so
+    // changing the range never changes the curve. A source without an entry for a day
+    // wasn't read that day: null, not zero. Today, if present, isn't over.
+    const daysTrend = useMemo(() => {
+        const today = ymdLocal(new Date());
+        const days = (data?.sales?.daily || []).filter((d) => d.key < today);
+        const of = (src) => dailyTrend(days.map((d) => ({ key: d.key, value: d.bySource?.[src]?.total ?? null })));
+        return { cfb: of('CA'), ufb: of('US') };
+    }, [data]);
+    const dailyTrendData = useMemo(
+        () => dailySeries.map((d) => ({
+            key: d.key,
+            cfb: d.bySource?.CA?.total ?? null,
+            ufb: d.bySource?.US?.total ?? null,
+            cfbTrend: daysTrend.cfb.points.get(d.key) ?? null,
+            ufbTrend: daysTrend.ufb.points.get(d.key) ?? null,
+        })),
+        [dailySeries, daysTrend],
+    );
+
+    // Same for the weekly / monthly graph, on complete periods only.
+    const periodsTrend = useMemo(() => {
+        const days = (data?.sales?.daily || []).map((d) => ({ key: d.key, value: d.payout }));
+        const t = periodTrend(data?.sales?.[bucket] || [], days, bucket);
+        return { ...t, rows: t.rows.map((p) => ({ key: p.key, payout: p.payout, payoutTrend: p.trend })) };
+    }, [data, bucket]);
 
     // Aggregate the currently-displayed range, split by source (CFB = CA, UFB = US).
     const windowStats = useMemo(() => {
@@ -1497,6 +1564,7 @@ function VendorDashboard({ vendor }) {
                     <section className="inv-card">
                         <div className="inv-card__head">
                             <h2>Ventes quotidiennes</h2>
+                            <TrendToggle trend={trend} onChange={setTrend} />
                             <div className="inv-range-tabs">
                                 {[7, 30, 90, 365].map((d) => (
                                     <button
@@ -1544,6 +1612,33 @@ function VendorDashboard({ vendor }) {
                             </div>
                         </div>
 
+                        {trend && (
+                            <p className="inv-trend-note">
+                                Tendance lissée sur environ 3 semaines, sans les valeurs extrêmes. Les montants réels
+                                s'affichent au survol ou au toucher.
+                                {[['CFB (Canada)', daysTrend.cfb], ['UFB (USA)', daysTrend.ufb]]
+                                    .filter(([, t]) => !t.enough)
+                                    .map(([name, t]) => ` ${name} : pas encore assez de ventes pour une tendance (${t.count} jours, il en faut au moins ${t.needed}).`)}
+                            </p>
+                        )}
+
+                        {trend && (daysTrend.cfb.enough || daysTrend.ufb.enough) && (
+                        <div className="inv-chart">
+                            <ResponsiveContainer width="100%" height={280}>
+                                <LineChart data={dailyTrendData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                    <XAxis dataKey="key" tick={{ fontSize: 11 }} />
+                                    <YAxis tick={{ fontSize: 11 }} tickFormatter={fmtMoneyShort} />
+                                    <Tooltip content={<TrendTooltip />} />
+                                    <Legend />
+                                    {daysTrend.cfb.enough && <Line type="monotone" dataKey="cfbTrend" name="CFB (Canada)" stroke="#10B981" strokeWidth={2} dot={false} connectNulls />}
+                                    {daysTrend.ufb.enough && <Line type="monotone" dataKey="ufbTrend" name="UFB (USA)" stroke="#4F46E5" strokeWidth={2} dot={false} connectNulls />}
+                                </LineChart>
+                            </ResponsiveContainer>
+                        </div>
+                        )}
+
+                        {!trend && (
                         <div className="inv-chart">
                             <ResponsiveContainer width="100%" height={280}>
                                 <LineChart data={chartData} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
@@ -1557,11 +1652,13 @@ function VendorDashboard({ vendor }) {
                                 </LineChart>
                             </ResponsiveContainer>
                         </div>
+                        )}
                     </section>
 
                     <section className="inv-card">
                         <div className="inv-card__head">
                             <h2>{bucket === 'weekly' ? 'Hebdomadaire' : 'Mensuel'}</h2>
+                            <TrendToggle trend={trend} onChange={setTrend} />
                             <div className="inv-range-tabs">
                                 {[['weekly', 'Semaine'], ['monthly', 'Mois']].map(([key, label]) => (
                                     <button
@@ -1574,6 +1671,26 @@ function VendorDashboard({ vendor }) {
                                 ))}
                             </div>
                         </div>
+                        {trend && (
+                            <p className="inv-trend-note">
+                                {periodsTrend.enough
+                                    ? `Tendance du payout, sans les valeurs extrêmes ni ${bucket === 'weekly' ? 'les semaines incomplètes' : 'les mois incomplets'}. Les montants réels s'affichent au survol ou au toucher.`
+                                    : `Pas encore assez de ${bucket === 'weekly' ? 'semaines complètes' : 'mois complets'} pour une tendance (${periodsTrend.count}, il en faut au moins ${periodsTrend.needed}) : voici les payouts réels, périodes incomplètes comprises.`}
+                            </p>
+                        )}
+                        {trend && periodsTrend.enough ? (
+                        <div className="inv-chart">
+                            <ResponsiveContainer width="100%" height={220}>
+                                <LineChart data={periodsTrend.rows.slice(-26)} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                                    <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                    <XAxis dataKey="key" tick={{ fontSize: 11 }} />
+                                    <YAxis tick={{ fontSize: 11 }} tickFormatter={fmtMoneyShort} domain={[0, 'auto']} />
+                                    <Tooltip content={<TrendTooltip />} />
+                                    <Line type="monotone" dataKey="payoutTrend" name="Payout" stroke="#10B981" strokeWidth={2} dot={false} connectNulls />
+                                </LineChart>
+                            </ResponsiveContainer>
+                        </div>
+                        ) : (
                         <div className="inv-chart">
                             <ResponsiveContainer width="100%" height={220}>
                                 <BarChart data={(bucket === 'weekly' ? sales.weekly?.slice(-26) : sales.monthly) || []} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
@@ -1585,6 +1702,7 @@ function VendorDashboard({ vendor }) {
                                 </BarChart>
                             </ResponsiveContainer>
                         </div>
+                        )}
                     </section>
                 </>
             )}

@@ -518,3 +518,37 @@
     padding: 4px;
     border-radius: 8px;
 }
+
+/* Sales graphs: smoothed trend */
+.inv-trend-note {
+    margin: 0 0 8px;
+    color: #6b7280;
+    font-size: 0.85rem;
+}
+
+.inv-trend-tip {
+    background: #fff;
+    border: 1px solid #e5e7eb;
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 0.85rem;
+    color: #111827;
+}
+
+.inv-trend-tip__mark {
+    display: inline-block;
+    width: 10px;
+    height: 3px;
+    margin-right: 6px;
+    vertical-align: middle;
+}
+
+.inv-trend-tip__real {
+    color: #6b7280;
+}
+
+/* Room for several button groups beside a title on a phone */
+.inv-card__head:has(.inv-range-tabs) {
+    flex-wrap: wrap;
+    gap: 8px;
+}
