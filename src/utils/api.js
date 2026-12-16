@@ -144,5 +144,8 @@ export const getAutocomplete = (type, query) =>
 export const getInventorySnapshot = (vendor) =>
     apiCall('getInventorySnapshot', { query: { vendor } });
 
+export const loginMljq = (password) =>
+    apiCall('mljqLogin', { method: 'POST', body: { password } });
+
 export const getInventoryHistory = (vendor) =>
     apiCall('getInventoryHistory', { query: { vendor } });

@@ -1,4 +1,5 @@
 import { readInvoicePdfBase64 } from '../lib/blobs.js';
+import { hasMljqAccess, lockedResponse } from '../lib/mljqAuth.js';
 import { jsonResponse } from '../lib/http.js';
 
 const auth = (event) => {
@@ -19,6 +20,8 @@ export const handler = async (event) => {
     if (!/^[A-Za-z0-9_-]+$/.test(number)) {
         return jsonResponse(400, { error: 'Invalid or missing "number"' });
     }
+
+    if (/^mljq/i.test(number) && !hasMljqAccess(event)) return lockedResponse();
 
     try {
         const b64 = await readInvoicePdfBase64(number);

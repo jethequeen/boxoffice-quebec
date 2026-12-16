@@ -1,7 +1,7 @@
 /**
- * MLJQ's statistics for the dashboard: sales from the CFB/UFB vendor report, inventory
- * value from the batch report. Read-only on the portals, and it writes only MLJQ's own
- * blobs — no .bsx decrement and no accounting sheet (the Sort and Pack project already
+ * MLJQ's sales for the dashboard, from the CFB/UFB vendor report (its stock is read by
+ * lib/cfbInventory.js). Read-only on the portals, and it writes only MLJQ's own
+ * blob — no .bsx decrement and no accounting sheet (the Sort and Pack project already
  * posts MLJQ's weekly sales; posting here would count them twice).
  *
  * One report covers a whole period, so ingesting a day and backfilling months are the
@@ -14,12 +14,9 @@ import { SOURCES, VENDORS, generateReport, parseReportRows, aggregateRows } from
 import {
     readMljqSales,
     writeMljqSales,
-    readMljqInventoryHistory,
-    appendMljqInventorySnapshot,
-    readInventaireSnapshots,
 } from './blobs.js';
 import { getUsdCadRates, toCadTotals } from './fx.js';
-import { readVendorInventory, torontoYmd } from './inventaire.js';
+import { torontoYmd } from './inventaire.js';
 
 const VENDOR = 'mljq';
 const isYmd = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || '');
@@ -137,36 +134,4 @@ export async function ingestMljq({ from, to, sources = Object.keys(SOURCES), dry
         await writeMljqSales(history);
     }
     return log;
-}
-
-/**
- * Store the inventory value as of `date` (yesterday, read early in the morning). The
- * portal only knows current quantities, so the first read is the closest to that day's
- * close: an existing snapshot is kept.
- */
-export async function captureMljqInventory(date = torontoYmd(-1)) {
-    if ((await readMljqInventoryHistory()).some((s) => s.date === date)) {
-        return { note: `Inventory already captured for ${date}` };
-    }
-    const snapshot = await readVendorInventory(VENDOR, date);
-    await appendMljqInventorySnapshot(snapshot);
-    return snapshot;
-}
-
-/** Daily snapshots, completed by the month-end ones captured for Alfred, oldest first. */
-export async function mljqInventoryHistory() {
-    const [daily, monthEnd] = await Promise.all([readMljqInventoryHistory(), readInventaireSnapshots()]);
-    const byDate = new Map();
-    for (const s of Object.values(monthEnd)) {
-        const detail = s.detail?.mljq;
-        if (!detail || !(s.mljq?.total > 0)) continue;   // nothing in stock yet
-        const bySource = Object.fromEntries(Object.entries(detail)
-            .map(([src, d]) => [src, { value: d.cad, parts: d.pieces, lots: d.lots }]));
-        const sum = (k) => Object.values(bySource).reduce((a, d) => a + (d[k] || 0), 0);
-        byDate.set(s.date, {
-            date: s.date, timestamp: s.au, totalValue: s.mljq.total, totalParts: sum('parts'), totalLots: sum('lots'), bySource,
-        });
-    }
-    for (const s of daily) byDate.set(s.date, s);
-    return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
 }

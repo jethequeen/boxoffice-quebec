@@ -1,7 +1,7 @@
-import { readBsx, readSalesHistory, readInventoryHistory, readMljqSales } from '../lib/blobs.js';
-import { parseBsx, inventorySnapshot } from '../lib/bsx.js';
+import { readSalesHistory, readMljqSales } from '../lib/blobs.js';
 import { parseVendor } from '../lib/cfb.js';
-import { mljqInventoryHistory } from '../lib/mljqStats.js';
+import { cfbInventoryHistory } from '../lib/cfbInventory.js';
+import { hasMljqAccess, lockedResponse, privateResponse } from '../lib/mljqAuth.js';
 import { jsonResponse } from '../lib/http.js';
 
 const median = (values) => {
@@ -124,23 +124,10 @@ function bucketSales(history) {
     };
 }
 
-// Binobrick's inventory is its .bsx; MLJQ has none, so its latest CFB batch-report
-// totals stand in — null (never a zero) until one has been read.
-async function loadVendor(vendor) {
-    if (vendor === 'mljq') {
-        const [history, invHistory] = await Promise.all([readMljqSales(), mljqInventoryHistory()]);
-        return { snapshot: invHistory[invHistory.length - 1] || null, history, invHistory };
-    }
-    const bsx = await readBsx();
-    if (!bsx) return null;
-    return {
-        snapshot: inventorySnapshot(parseBsx(bsx)),
-        history: await readSalesHistory(),
-        invHistory: await readInventoryHistory(),
-    };
-}
-
-/** ?vendor=binobrick (default) | mljq */
+/**
+ * ?vendor=binobrick (default) | mljq (password required). `inventory` is the last stock
+ * read from the CFB/UFB portals, with its date — null (never a zero) before the first.
+ */
 export const handler = async (event) => {
     let vendor;
     try {
@@ -148,16 +135,19 @@ export const handler = async (event) => {
     } catch (e) {
         return jsonResponse(400, { error: e.message });
     }
+    const isMljq = vendor === 'mljq';
+    if (isMljq && !hasMljqAccess(event)) return lockedResponse();
     try {
-        const loaded = await loadVendor(vendor);
-        if (!loaded) return jsonResponse(404, { error: 'No inventory yet. Seed via /api/seedInventory.' });
-        const { snapshot, history, invHistory } = loaded;
+        const [history, invHistory] = await Promise.all([
+            isMljq ? readMljqSales() : readSalesHistory(),
+            cfbInventoryHistory(vendor),
+        ]);
         const buckets = bucketSales(history);
 
         // Light payload: no full snapshot history (loaded lazily via
-        // getInventoryHistory) and no top-sellers scan of the whole .bsx.
-        return jsonResponse(200, {
-            inventory: snapshot,
+        // getInventoryHistory).
+        const res = jsonResponse(200, {
+            inventory: invHistory[invHistory.length - 1] || null,
             invStats: inventoryStats(invHistory, 30),
             sales: {
                 daily: buckets.daily,
@@ -167,6 +157,7 @@ export const handler = async (event) => {
                 entryCount: history.length,
             },
         });
+        return isMljq ? privateResponse(res, { renew: true }) : res;
     } catch (e) {
         console.error('[getInventorySnapshot]', e);
         return jsonResponse(500, { error: e.message });

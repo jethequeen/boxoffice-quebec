@@ -7,7 +7,13 @@ const BSX_KEY = 'inventory.bsx';
 const SALES_KEY = 'sales-history.json';
 const INV_HISTORY_KEY = 'inventory-history.json';
 const MLJQ_SALES_KEY = 'sales-history-mljq.json';
-const MLJQ_INV_HISTORY_KEY = 'inventory-history-mljq.json';
+// Stock read from the CFB/UFB batch reports, per seller (INV_HISTORY_KEY above is the
+// older estimate derived from inventory.bsx).
+const CFB_INV_HISTORY_KEYS = {
+    binobrick: 'inventory-history-cfb-binobrick.json',
+    mljq: 'inventory-history-mljq.json',
+};
+const MLJQ_LOGIN_FAILURES_KEY = 'mljq-login-failures.json';
 const COOKIES_KEY = 'cfb-cookies.json';
 const PENDING_BACKFILL_KEY = 'pending-backfill.json';
 const INVOICE_HISTORY_KEY = 'invoice-history.json';
@@ -132,9 +138,9 @@ export async function appendInventorySnapshot(snapshot) {
 }
 
 /**
- * MLJQ's sales and inventory, in their own blobs: the keys above are Binobrick's only
- * (its entries carry no vendor tag), so neither seller can ever leak into the other.
- * Same entry shapes as Binobrick's, written by lib/mljqStats.js.
+ * MLJQ's sales, in their own blob: sales-history.json is Binobrick's only (its entries
+ * carry no vendor tag), so neither seller can ever leak into the other. Same entry
+ * shape, written by lib/mljqStats.js.
  */
 export async function readMljqSales() {
     const raw = await store().get(MLJQ_SALES_KEY, { type: 'json' });
@@ -145,15 +151,25 @@ export async function writeMljqSales(history) {
     await store().setJSON(MLJQ_SALES_KEY, history);
 }
 
-export async function readMljqInventoryHistory() {
-    const raw = await store().get(MLJQ_INV_HISTORY_KEY, { type: 'json' });
+/** Daily stock snapshots read from the portals, for one seller ('binobrick' | 'mljq'). */
+export async function readCfbInventoryHistory(vendor) {
+    const raw = await store().get(CFB_INV_HISTORY_KEYS[vendor], { type: 'json' });
     return Array.isArray(raw) ? raw : [];
 }
 
-export async function appendMljqInventorySnapshot(snapshot) {
-    const history = await readMljqInventoryHistory();
+export async function appendCfbInventorySnapshot(vendor, snapshot) {
+    const history = await readCfbInventoryHistory(vendor);
     history.push(snapshot);
-    await store().setJSON(MLJQ_INV_HISTORY_KEY, history);
+    await store().setJSON(CFB_INV_HISTORY_KEYS[vendor], history);
+}
+
+/** Wrong MLJQ password guesses: { [hashed address]: { count, since } }. */
+export async function readMljqLoginFailures() {
+    return (await store().get(MLJQ_LOGIN_FAILURES_KEY, { type: 'json' })) || {};
+}
+
+export async function writeMljqLoginFailures(failures) {
+    await store().setJSON(MLJQ_LOGIN_FAILURES_KEY, failures);
 }
 
 /**

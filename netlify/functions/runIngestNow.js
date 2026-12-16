@@ -8,6 +8,7 @@ import {
     parseVendor,
 } from '../lib/cfb.js';
 import { ingestMljq } from '../lib/mljqStats.js';
+import { hasMljqAccess, lockedResponse, privateResponse } from '../lib/mljqAuth.js';
 import {
     readBsx,
     writeBsx,
@@ -209,11 +210,12 @@ export const handler = async (event) => {
     // `force` have no meaning here.
     try {
         if (parseVendor(qs.vendor) === 'mljq') {
+            if (!hasMljqAccess(event)) return lockedResponse();
             if (postOnlyMode || qs.target) {
                 return jsonResponse(400, { error: 'MLJQ sales are never posted to the sheets from here.' });
             }
             const log = await ingestMljq({ from: startDate, to: endDate, sources: parseSources(qs.source), dryRun });
-            return jsonResponse(200, log);
+            return privateResponse(jsonResponse(200, log));
         }
     } catch (e) {
         console.error('[runIngestNow:mljq] FAIL', e);

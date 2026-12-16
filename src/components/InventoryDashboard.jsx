@@ -4,7 +4,7 @@ import {
     BarChart, Bar, Legend,
 } from 'recharts';
 import { useSearchParams } from 'react-router-dom';
-import { getInventorySnapshot, getInventoryHistory } from '../utils/api';
+import { getInventorySnapshot, getInventoryHistory, loginMljq } from '../utils/api';
 import './InventoryDashboard.css';
 
 const TOKEN_STORAGE_KEY = 'cfb_ingest_token';
@@ -357,6 +357,94 @@ function RunIngest() {
                     )}
                     {err && <div className="inv-upload__err">⚠ {err}</div>}
                 </div>
+            )}
+        </section>
+    );
+}
+
+// MLJQ's figures are refused by the server until this device has given the password.
+// It answers with an HttpOnly cookie, so there is nothing to keep here.
+function MljqLogin({ message, onUnlocked }) {
+    const [password, setPassword] = useState('');
+    const [busy, setBusy] = useState(false);
+    const [err, setErr] = useState(null);
+
+    const submit = async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        setErr(null);
+        try {
+            await loginMljq(password);
+            onUnlocked();
+        } catch (e2) {
+            setErr(e2.message);
+            setBusy(false);
+        }
+    };
+
+    return (
+        <section className="inv-card inv-upload">
+            <div className="inv-card__head"><h2>🔒 MLJQ</h2></div>
+            <form className="inv-upload__body" onSubmit={submit}>
+                <p className="inv-upload__hint">{message}</p>
+                {/* Names the saved login for password managers. */}
+                <input type="text" name="username" value="MLJQ" autoComplete="username" readOnly hidden />
+                <div className="inv-upload__row">
+                    <input
+                        type="password"
+                        aria-label="Mot de passe MLJQ"
+                        placeholder="Mot de passe"
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        disabled={busy}
+                        className="inv-upload__token"
+                        autoFocus
+                    />
+                </div>
+                <div className="inv-upload__row">
+                    <button type="submit" className="inv-upload__submit" disabled={busy || !password}>
+                        {busy ? 'Vérification…' : 'Ouvrir'}
+                    </button>
+                </div>
+                {err && <div className="inv-upload__err">⚠ {err}</div>}
+            </form>
+        </section>
+    );
+}
+
+// Binobrick's older inventory series, computed from inventory.bsx. Another basis than
+// the portals' stock, hence its own closed card rather than a line in the main chart.
+function BsxEstimate({ series }) {
+    const [open, setOpen] = useState(false);
+    const last = series[series.length - 1];
+    if (!last) return null;
+    return (
+        <section className="inv-card">
+            <div className="inv-card__head">
+                <h2>Ancienne estimation (fichier .bsx)</h2>
+                <button type="button" className="inv-tab" onClick={() => setOpen((v) => !v)}>
+                    {open ? 'Fermer' : 'Ouvrir'}
+                </button>
+            </div>
+            {open && (
+                <>
+                    <p className="inv-upload__hint">
+                        Calculée à partir du .bsx téléversé moins les ventes : {fmtMoney(last.totalValue)} au {last.date}.
+                        Elle ne correspond pas au stock réel chez CFB et UFB.
+                    </p>
+                    <div className="inv-chart">
+                        <ResponsiveContainer width="100%" height={220}>
+                            <LineChart data={series} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
+                                <XAxis dataKey="date" tick={{ fontSize: 11 }} />
+                                <YAxis tick={{ fontSize: 11 }} tickFormatter={fmtMoneyShort} />
+                                <Tooltip formatter={(v) => fmtMoney(v)} labelStyle={{ fontWeight: 700 }} />
+                                <Line type="monotone" dataKey="totalValue" name="Estimation .bsx" stroke="#9ca3af" strokeWidth={2} dot={false} />
+                            </LineChart>
+                        </ResponsiveContainer>
+                    </div>
+                </>
             )}
         </section>
     );
@@ -734,6 +822,7 @@ function InvoiceHistory({ reloadTick }) {
         try { return localStorage.getItem(TOKEN_STORAGE_KEY) || ''; } catch { return ''; }
     });
     const [rows, setRows] = useState(null);
+    const [mljqHidden, setMljqHidden] = useState(false);
     const [err, setErr] = useState(null);
     const [busy, setBusy] = useState(false);
 
@@ -748,7 +837,7 @@ function InvoiceHistory({ reloadTick }) {
                 });
                 const data = await res.json().catch(() => ({}));
                 if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-                if (!cancel) setRows(data.history || []);
+                if (!cancel) { setRows(data.history || []); setMljqHidden(Boolean(data.mljqHidden)); }
             } catch (e) {
                 if (!cancel) setErr(e.message);
             } finally {
@@ -786,6 +875,7 @@ function InvoiceHistory({ reloadTick }) {
             <div className="inv-card__head"><h2>Historique des factures</h2></div>
             {err && <div className="inv-upload__err">⚠ {err}</div>}
             {busy && !rows && <div className="inv-empty">Chargement…</div>}
+            {mljqHidden && <p className="inv-upload__hint">🔒 Les factures de MLJQ sont masquées : ouvre d'abord l'onglet MLJQ avec son mot de passe.</p>}
             {rows && rows.length === 0 && <div className="inv-empty">Aucune facture émise pour l'instant.</div>}
             {rows && rows.length > 0 && (
                 <table className="inv-invoice-table">
@@ -1142,6 +1232,7 @@ function VendorDashboard({ vendor }) {
     const [data, setData] = useState(null);
     const [loading, setLoading] = useState(true);
     const [err, setErr] = useState(null);
+    const [locked, setLocked] = useState(null);   // the server's message while MLJQ is locked
     const [range, setRange] = useState(30);
     const [customStart, setCustomStart] = useState('');
     const [customEnd, setCustomEnd] = useState('');
@@ -1152,6 +1243,7 @@ function VendorDashboard({ vendor }) {
     // Snapshot history is loaded lazily the first time the Inventaire tab is opened,
     // to keep the initial dashboard load light.
     const [invHistory, setInvHistory] = useState(null);
+    const [estimate, setEstimate] = useState([]);
     const [invHistoryLoading, setInvHistoryLoading] = useState(false);
     const [invHistoryErr, setInvHistoryErr] = useState(null);
 
@@ -1162,9 +1254,11 @@ function VendorDashboard({ vendor }) {
                 setLoading(true);
                 setErr(null);
                 const d = await getInventorySnapshot(vendor);
-                if (!cancel) setData(d);
+                if (!cancel) { setData(d); setLocked(null); }
             } catch (e) {
-                if (!cancel) setErr(e.message || 'Erreur de chargement');
+                if (cancel) return;
+                if (e.details?.locked) setLocked(e.message);
+                else setErr(e.message || 'Erreur de chargement');
             } finally {
                 if (!cancel) setLoading(false);
             }
@@ -1181,7 +1275,7 @@ function VendorDashboard({ vendor }) {
                 setInvHistoryLoading(true);
                 setInvHistoryErr(null);
                 const d = await getInventoryHistory(vendor);
-                if (!cancel) setInvHistory(d.history || []);
+                if (!cancel) { setInvHistory(d.history || []); setEstimate(d.estimate || []); }
             } catch (e) {
                 if (!cancel) setInvHistoryErr(e.message || 'Erreur de chargement');
             } finally {
@@ -1288,24 +1382,29 @@ function VendorDashboard({ vendor }) {
 
     // A reload keeps the page (and the result just shown) in place.
     if (loading && !data) return <div className="inv-page-loading">Chargement de l'inventaire…</div>;
+    if (locked) return <MljqLogin message={locked} onUnlocked={() => { setLocked(null); setReloadTick((n) => n + 1); }} />;
     if (err) return <div className="inv-error">⚠ {err}</div>;
     if (!data) return null;
 
     const inv = data.inventory;
     const sales = data.sales;
+    const hasSales = sales.daily?.length > 0;   // nothing loaded yet is not the same as 0 $
+    // Read every morning as of the day before: older means the last reads failed.
+    const stale = inv && inv.date < ymdLocal(new Date(Date.now() - 2 * 86400000));
 
     return (
         <>
             <header className="inv-header">
-                <h1>{isMljq ? 'Inventaire CFB — MLJQ' : 'Inventaire CFB'}</h1>
+                <h1>{VENDORS[vendor]}</h1>
                 <p className="inv-subtitle">
                     {inv ? (
                         <>
+                            <strong>Stock restant chez CFB et UFB au {inv.date} :</strong>{' '}
                             {fmtInt(inv.totalLots)} lots · {fmtInt(inv.totalParts)} pièces ·
-                            valeur estimée {fmtMoney(inv.totalValue)}
-                            {isMljq && ` (au ${inv.date})`}
+                            valeur {fmtMoney(inv.totalValue)}
+                            {stale && ' — ⚠ dernière lecture réussie, pas le stock du jour'}
                         </>
-                    ) : "Valeur d'inventaire pas encore lue"}
+                    ) : 'Stock chez CFB et UFB pas encore lu'}
                 </p>
             </header>
 
@@ -1358,17 +1457,17 @@ function VendorDashboard({ vendor }) {
                         />
                         <Kpi
                             label="7 derniers jours"
-                            value={fmtMoney(totals.week.payout)}
+                            value={hasSales ? fmtMoney(totals.week.payout) : '—'}
                             sub={`${fmtInt(totals.week.parts)} pièces · ${fmtInt(totals.week.lots)} lots`}
                         />
                         <Kpi
                             label="30 derniers jours"
-                            value={fmtMoney(totals.month.payout)}
+                            value={hasSales ? fmtMoney(totals.month.payout) : '—'}
                             sub={`${fmtInt(totals.month.parts)} pièces · ${fmtInt(totals.month.lots)} lots`}
                         />
                         <Kpi
                             label="365 derniers jours"
-                            value={fmtMoney(totals.year.payout)}
+                            value={hasSales ? fmtMoney(totals.year.payout) : '—'}
                             sub={`${fmtInt(totals.year.parts)} pièces · ${fmtInt(totals.year.lots)} lots`}
                         />
                     </section>
@@ -1376,18 +1475,18 @@ function VendorDashboard({ vendor }) {
                     <section className="inv-kpis">
                         <Kpi
                             label="Moyenne quotidienne (30j)"
-                            value={fmtMoney(derived.avgDaily)}
+                            value={hasSales ? fmtMoney(derived.avgDaily) : '—'}
                         />
                         <Kpi
                             label="Ratio ventes / inventaire (30j)"
                             value={
-                                derived.salesRatio == null
+                                derived.salesRatio == null || !hasSales
                                     ? '—'
                                     : `${(derived.salesRatio * 100).toLocaleString('fr-CA', { maximumFractionDigits: 2 })} %`
                             }
                             sub={
                                 derived.medianInvValue
-                                    ? `Médiane inventaire : ${fmtMoney(derived.medianInvValue)} (${derived.invSnapCount} snapshots)`
+                                    ? `Stock CFB/UFB médian : ${fmtMoney(derived.medianInvValue)} (${fmtInt(derived.invSnapCount)} lecture${derived.invSnapCount > 1 ? 's' : ''})`
                                     : null
                             }
                         />
@@ -1502,14 +1601,14 @@ function VendorDashboard({ vendor }) {
                             value={inv ? fmtInt(inv.totalParts) : '—'}
                         />
                         <Kpi
-                            label="Valeur estimée"
+                            label="Valeur chez CFB et UFB"
                             value={inv ? fmtMoney(inv.totalValue) : '—'}
                             sub={inv?.bySource
                                 ? `CFB ${fmtMoney(inv.bySource.CA?.value)} · UFB ${fmtMoney(inv.bySource.US?.value)}`
                                 : null}
                         />
                         <Kpi
-                            label="Snapshots enregistrés"
+                            label="Lectures enregistrées"
                             value={invHistory ? fmtInt(invSeries.length) : '…'}
                             sub={invSeries[0] ? `Depuis ${invSeries[0].date}` : null}
                         />
@@ -1520,9 +1619,9 @@ function VendorDashboard({ vendor }) {
 
                     {!invHistoryLoading && !invHistoryErr && (<>
                     <section className="inv-card">
-                        <div className="inv-card__head"><h2>Valeur de l'inventaire</h2></div>
+                        <div className="inv-card__head"><h2>Valeur du stock chez CFB et UFB</h2></div>
                         {invSeries.length === 0 ? (
-                            <div className="inv-empty">Pas encore d'historique. Le premier snapshot sera enregistré au prochain ingest ou à la prochaine fusion.</div>
+                            <div className="inv-empty">Pas encore d'historique. Le stock est lu chez CFB et UFB chaque matin.</div>
                         ) : (
                             <div className="inv-chart">
                                 <ResponsiveContainer width="100%" height={240}>
@@ -1575,6 +1674,7 @@ function VendorDashboard({ vendor }) {
                             </div>
                         )}
                     </section>
+                    {!isMljq && <BsxEstimate series={estimate} />}
                     </>)}
                 </>
             )}
