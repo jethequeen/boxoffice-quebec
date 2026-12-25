@@ -1,9 +1,6 @@
 import { loadReportForm, CfbAuthError } from '../lib/cfb.js';
-import {
-    readCfbCookies,
-    writeCfbCookie,
-    readPendingBackfill,
-} from '../lib/blobs.js';
+import { readCfbCookies, writeCfbCookie } from '../lib/blobs.js';
+import { triggerBackfill } from '../lib/backfill.js';
 import { verify } from '../lib/signing.js';
 
 /**
@@ -51,23 +48,6 @@ const formPage = (token, source, notice = '') => html(200, `
       <textarea name="cookie" placeholder="_session_id=…; autre=…" required></textarea>
       <p><button type="submit">Soumettre le nouveau token &amp; backfiller</button></p>
     </form>`);
-
-// Kick off the sequential backfill in a background function (15-min budget) — a
-// multi-day drain would blow this synchronous function's timeout, and the ingests
-// must run one at a time to avoid racing on inventory.bsx. Returns the days queued.
-async function triggerBackfill(source) {
-    const pending = (await readPendingBackfill()).filter((p) => p.source === source);
-    if (pending.length === 0) return pending;
-
-    const base = (process.env.URL || 'https://boxofficequebec.netlify.app').replace(/\/$/, '');
-    const authHeader = process.env.INGEST_TOKEN ? { Authorization: `Bearer ${process.env.INGEST_TOKEN}` } : {};
-    // Background functions return 202 immediately, then keep running.
-    await fetch(`${base}/.netlify/functions/backfill-background?source=${source}`, {
-        method: 'POST',
-        headers: authHeader,
-    });
-    return pending;
-}
 
 export const handler = async (event) => {
     const method = event.httpMethod;
