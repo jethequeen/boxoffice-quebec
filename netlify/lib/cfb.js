@@ -1,6 +1,6 @@
 import * as cheerio from 'cheerio';
-import { readCfbCookies } from './blobs.js';
-import { loginAndStore, CfbLoginError } from './cfbLogin.js';
+import { readCfbCookies, writeCfbCookie } from './blobs.js';
+import { loginAndStore, CfbLoginError, setCookies, cookieString, parseCookie } from './cfbLogin.js';
 
 const REPORT_NEW_PATH = '/bricklink/inventory_vendor_reports/new';
 const REPORT_POST_PATH = '/bricklink/inventory_vendor_reports';
@@ -67,14 +67,45 @@ const siteConfig = (source) => {
     return cfg;
 };
 
-// Effective session cookie: the runtime-rotated blob value if present, else the
-// env var. Lets the token-reset flow swap a cookie without a redeploy.
+// The cookie this run is using, once the portal has handed back a newer session.
+const liveCookie = new Map();
+
+// Effective session cookie: this run's live copy, else the runtime-rotated blob value,
+// else the env var. Lets the token-reset flow swap a cookie without a redeploy.
 const cookieHeader = async (source) => {
+    if (liveCookie.has(source)) return liveCookie.get(source);
     const { cookieEnv } = siteConfig(source);
     const cookie = (await readCfbCookies())[source] || process.env[cookieEnv];
     if (!cookie) throw new Error(`No CFB cookie for source=${source} (blob or ${cookieEnv})`);
     return cookie;
 };
+
+// Keep any session cookie the portal hands back. It re-issues the session whenever
+// it changes it (a remember-me re-login, a first CSRF token): a report POST made with
+// the old one carries a CSRF token from a session we dropped and is refused (403).
+async function keepSetCookies(source, res) {
+    const fresh = setCookies(res);
+    if (!Object.keys(fresh).length) return;
+    const cookie = cookieString({ ...parseCookie(await cookieHeader(source)), ...fresh });
+    liveCookie.set(source, cookie);
+    await writeCfbCookie(source, cookie).catch((e) => console.error(`[cfb:${source}] cookie save failed`, e.message));
+}
+
+// Load one page per source per run before anything else, so the session settles once.
+// Runs that fan out (the weekly job fetches ten reports at once) then all share it,
+// instead of each getting its own new session and its own CSRF token.
+const warmed = new Map();
+function warmSession(source) {
+    if (!warmed.has(source)) {
+        warmed.set(source, (async () => {
+            const { base } = siteConfig(source);
+            const res = await fetch(`${base}${REPORT_NEW_PATH}`, { headers: await headers(source), redirect: 'manual' });
+            await res.arrayBuffer().catch(() => {});
+            await keepSetCookies(source, res);
+        })().catch((e) => console.error(`[cfb:${source}] warm-up failed`, e.message)));
+    }
+    return warmed.get(source);
+}
 
 const headers = async (source, extra = {}) => ({
     Cookie: await cookieHeader(source),
@@ -95,7 +126,9 @@ const renewedThisRun = new Set();
 export async function renewSession(source, { force = false } = {}) {
     const { base } = siteConfig(source);
     try {
-        return Boolean(await loginAndStore(source, base, { force }));
+        const cookie = await loginAndStore(source, base, { force });
+        if (cookie) liveCookie.set(source, cookie);
+        return Boolean(cookie);
     } catch (e) {
         if (e instanceof CfbLoginError) {
             const err = new CfbAuthError(source, e.message);
@@ -109,8 +142,10 @@ export async function renewSession(source, { force = false } = {}) {
 export async function fetchHtml(source, path, init = {}) {
     const { base } = siteConfig(source);
     const url = path.startsWith('http') ? path : `${base}${path}`;
+    await warmSession(source);
     const res = await fetch(url, { ...init, headers: { ...(await headers(source)), ...(init.headers || {}) } });
     const text = await res.text();
+    await keepSetCookies(source, res);
 
     // An expired session redirects to (or renders) the login page. Surface it as a
     // typed error instead of letting the parser see zero rows and record a false zero.

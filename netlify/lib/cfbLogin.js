@@ -15,6 +15,7 @@ import { writeCfbCookie, readCfbLoginState, writeCfbLoginState } from './blobs.j
  */
 
 const LOGIN_PATH = '/system_users/log_in';
+const FIRST_PAGE = '/bricklink/inventory_vendor_reports/new';
 const UA = 'Mozilla/5.0 (compatible; CineStatsInventoryBot/1.0)';
 // After a refused sign-in, wait before trying again: a wrong password must not be
 // replayed by every job of the day.
@@ -36,7 +37,7 @@ export function loginCredentials(source) {
 }
 
 // Set-Cookie headers of one response → { name: value }.
-function setCookies(res) {
+export function setCookies(res) {
     const raw = typeof res.headers.getSetCookie === 'function'
         ? res.headers.getSetCookie()
         : (res.headers.get('set-cookie') || '').split(/,(?=\s*[\w.-]+=)/);
@@ -49,7 +50,18 @@ function setCookies(res) {
     return out;
 }
 
-const header = (jar) => Object.entries(jar).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('; ');
+export const cookieString = (jar) => Object.entries(jar).filter(([, v]) => v).map(([k, v]) => `${k}=${v}`).join('; ');
+const header = cookieString;
+
+// 'a=1; b=2' → { a: '1', b: '2' }
+export function parseCookie(str) {
+    const out = {};
+    for (const part of String(str || '').split(';')) {
+        const i = part.indexOf('=');
+        if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+    }
+    return out;
+}
 
 /**
  * Sign in to `source` and store the fresh cookie. Returns the cookie string, or null
@@ -103,6 +115,14 @@ export async function loginAndStore(source, base, { force = false } = {}) {
             // (captcha, emailed code) we must not try to get around.
             throw new CfbLoginError(source, `le portail a refusé (HTTP ${post.status}) — mot de passe ou nouvelle étape de connexion`);
         }
+
+        // A fresh session holds no CSRF token yet, so the portal re-issues the session
+        // cookie on the first page loaded with it. Load one now and keep that cookie:
+        // stored as-is, every later page would get a new session and every report POST
+        // would be refused (403) for a CSRF token from a session we threw away.
+        const page = await fetch(`${base}${FIRST_PAGE}`, { headers: { 'User-Agent': UA, Cookie: header(jar) }, redirect: 'manual' });
+        await page.arrayBuffer().catch(() => {});
+        Object.assign(jar, setCookies(page));
 
         const cookie = header(jar);
         await writeCfbCookie(source, cookie);
