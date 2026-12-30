@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { SOURCES, loadReportForm, CfbAuthError } from '../lib/cfb.js';
+import { SOURCES, loadReportForm, renewSession, CfbAuthError } from '../lib/cfb.js';
 import { readCfbCookies, writeCfbCookie } from '../lib/blobs.js';
 import { triggerBackfill } from '../lib/backfill.js';
 import { jsonResponse } from '../lib/http.js';
@@ -13,6 +13,8 @@ import { jsonResponse } from '../lib/http.js';
  *   GET  /api/cfbCookies                      → { CA, US, updatedAt }
  *   POST /api/cfbCookies { source, cookie }   → validates against the portal, saves,
  *                                               backfills missed days
+ *   POST /api/cfbCookies { renew: source }    → signs in with the stored password
+ *                                               (lib/cfbLogin.js), returns { CA, US }
  *   Authorization: Bearer <INGEST_TOKEN>
  *
  * These are live session secrets, so unlike checkCookies the token is mandatory:
@@ -51,7 +53,25 @@ export const handler = async (event) => {
     }
     if (event.httpMethod !== 'POST') return jsonResponse(405, { error: 'GET or POST required' });
 
-    const { source, cookie } = parseJson(event);
+    const { source, cookie, renew } = parseJson(event);
+
+    // MLJQ hit an expired cookie: sign in here (the password never leaves the site),
+    // then hand back the fresh cookies. `force` skips the after-failure wait — this is
+    // a deliberate request, not one of the background jobs.
+    if (renew) {
+        if (!SOURCES[renew]) return jsonResponse(400, { error: `Unknown source "${renew}" — expected CA or US` });
+        try {
+            const renewed = await renewSession(renew, { force: true });
+            if (!renewed) return jsonResponse(409, { ok: false, source: renew, error: 'Aucun mot de passe configuré sur le site (CFB_EMAIL / CFB_PASSWORD).' });
+            let queued = [];
+            try { queued = await triggerBackfill(renew); } catch (e) { console.error('[cfbCookies] backfill trigger failed', e); }
+            const res = jsonResponse(200, { ok: true, source: renew, renewed: true, queued, ...(await effectiveCookies()) });
+            res.headers = { ...res.headers, 'Cache-Control': 'no-store' };
+            return res;
+        } catch (e) {
+            return jsonResponse(422, { ok: false, source: renew, authExpired: true, error: e.message });
+        }
+    }
     if (!SOURCES[source]) return jsonResponse(400, { error: `Unknown source "${source}" — expected CA or US` });
     if (!cookie || !String(cookie).trim()) return jsonResponse(400, { error: 'Empty cookie' });
 

@@ -1,4 +1,5 @@
 import { sign } from './signing.js';
+import { loginCredentials } from './cfbLogin.js';
 
 /**
  * Transactional email via the Resend HTTP API (no SDK — a single fetch).
@@ -62,6 +63,11 @@ export async function sendAuthExpiredEmail({ source, missed = [] }) {
           <h2>🔒 Token CFB expiré — source ${source}</h2>
           <p>L’ingestion a rencontré la page de login&nbsp;: le cookie de session
              <strong>${source}</strong> (mocs.canadafirstbricks.com) est expiré.</p>
+          ${loginCredentials(source)
+              ? `<p><strong>La connexion automatique a aussi échoué</strong> (mot de passe changé,
+                 ou le portail demande maintenant une étape de plus). Vérifie
+                 <code>CFB_PASSWORD</code> sur Netlify, ou colle un cookie ci-dessous.</p>`
+              : ''}
           <p>Journées en attente de backfill&nbsp;:</p>
           ${missedList}
           <p style="margin:28px 0">

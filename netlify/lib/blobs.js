@@ -15,6 +15,7 @@ const CFB_INV_HISTORY_KEYS = {
 };
 const MLJQ_LOGIN_FAILURES_KEY = 'mljq-login-failures.json';
 const COOKIES_KEY = 'cfb-cookies.json';
+const CFB_LOGIN_STATE_KEY = 'cfb-login-state.json';
 const PENDING_BACKFILL_KEY = 'pending-backfill.json';
 const INVOICE_HISTORY_KEY = 'invoice-history.json';
 const INVENTAIRE_KEY = 'inventaire-snapshots.json';
@@ -189,6 +190,23 @@ export async function writeCfbCookie(source, cookie) {
     cookies.updatedAt = new Date().toISOString();
     await store().setJSON(COOKIES_KEY, cookies);
     return cookies;
+}
+
+/**
+ * Last automatic CFB sign-in attempt per source: { CA: { at, ok, error } }. A failed
+ * attempt blocks the next ones for a while, so a wrong password is not retried by
+ * every job of the day (and the portal never sees a burst of bad logins).
+ */
+export async function readCfbLoginState() {
+    const raw = await store().get(CFB_LOGIN_STATE_KEY, { type: 'json' });
+    return raw && typeof raw === 'object' ? raw : {};
+}
+
+export async function writeCfbLoginState(source, state) {
+    const all = await readCfbLoginState();
+    all[source] = { ...state, at: new Date().toISOString() };
+    await store().setJSON(CFB_LOGIN_STATE_KEY, all);
+    return all;
 }
 
 /**

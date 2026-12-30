@@ -1,5 +1,6 @@
 import * as cheerio from 'cheerio';
 import { readCfbCookies } from './blobs.js';
+import { loginAndStore, CfbLoginError } from './cfbLogin.js';
 
 const REPORT_NEW_PATH = '/bricklink/inventory_vendor_reports/new';
 const REPORT_POST_PATH = '/bricklink/inventory_vendor_reports';
@@ -23,7 +24,7 @@ export class CfbAuthError extends Error {
 /** Heuristic: did this response bounce us to a login page? Returns a reason or null. */
 function loginReason(res, html) {
     const finalUrl = (res && res.url) || '';
-    if (/\/(login|sign[_-]?in|sessions|users\/sign_in)\b/i.test(finalUrl)) return 'redirected to login';
+    if (/\/(log[_-]?in|sign[_-]?in|sessions|users\/sign_in)\b/i.test(finalUrl)) return 'redirected to login';
     const hasReportMarker = /inventory_vendor|vendor_report/i.test(html);
     const hasPasswordField = /<input[^>]+type=["']?password/i.test(html);
     if (hasPasswordField && !hasReportMarker) return 'login form detected';
@@ -82,6 +83,29 @@ const headers = async (source, extra = {}) => ({
     ...extra,
 });
 
+// One automatic sign-in per source per function run: if the fresh session is
+// refused too, something else is wrong and retrying would only hammer the portal.
+const renewedThisRun = new Set();
+
+/**
+ * Sign in again for `source` (see lib/cfbLogin.js). Returns true when a fresh cookie
+ * was stored, false when no credentials are configured. Throws CfbAuthError (carrying
+ * the reason) when the sign-in itself fails, so callers keep treating it as "expired".
+ */
+export async function renewSession(source, { force = false } = {}) {
+    const { base } = siteConfig(source);
+    try {
+        return Boolean(await loginAndStore(source, base, { force }));
+    } catch (e) {
+        if (e instanceof CfbLoginError) {
+            const err = new CfbAuthError(source, e.message);
+            err.loginFailed = true;
+            throw err;
+        }
+        throw e;
+    }
+}
+
 export async function fetchHtml(source, path, init = {}) {
     const { base } = siteConfig(source);
     const url = path.startsWith('http') ? path : `${base}${path}`;
@@ -92,6 +116,13 @@ export async function fetchHtml(source, path, init = {}) {
     // typed error instead of letting the parser see zero rows and record a false zero.
     const reason = loginReason(res, text);
     if (reason || res.status === 401 || res.status === 403) {
+        // Sign in again and retry — GETs only: a POST carries the old session's CSRF
+        // token, and every flow GETs its form first, so that GET is where we renew.
+        const isGet = !init.method || init.method.toUpperCase() === 'GET';
+        if (isGet && !renewedThisRun.has(source)) {
+            renewedThisRun.add(source);
+            if (await renewSession(source)) return fetchHtml(source, path, init);
+        }
         throw new CfbAuthError(source, reason || `HTTP ${res.status}`);
     }
     if (!res.ok) {
